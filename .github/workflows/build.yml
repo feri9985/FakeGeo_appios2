@@ -77,17 +77,28 @@ jobs:
           cd "$PROJECT_DIR"
           bash scripts/build-ipa.sh
 
+      # Ready-to-open Xcode project (with the prebuilt Rust library), so the
+      # first install can be signed with your own Apple ID in Xcode.
+      - name: Package the Xcode project
+        run: |
+          cd "$PROJECT_DIR"
+          zip -qry "$GITHUB_WORKSPACE/FakeGeo-Xcode.zip" \
+            FakeGeo.xcodeproj ios-app ios-live-activity FakeGeoFFI.xcframework project.yml
+          ls -la "$GITHUB_WORKSPACE/FakeGeo-Xcode.zip"
+
       - uses: actions/upload-artifact@v4
         with:
           name: FakeGeo-ipa
-          path: FakeGeo.ipa
+          path: |
+            FakeGeo.ipa
+            FakeGeo-Xcode.zip
 
       - name: Publish release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" FakeGeo.ipa \
+          gh release create "build-${{ github.run_number }}" FakeGeo.ipa FakeGeo-Xcode.zip \
             --target "$GITHUB_SHA" \
             --title "FakeGeo build ${{ github.run_number }}" \
             --notes "Unsigned IPA. Install it with the Import IPA / Install IPA button of your installer."

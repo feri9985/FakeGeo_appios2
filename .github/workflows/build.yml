@@ -1,0 +1,93 @@
+name: Build IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Needs the iOS 27 SDK, which is on the xcode-27 runner image.
+  XCODE_VERSION: "27.1"
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          set -euo pipefail
+          unzip -q FakeGeo.zip -d work
+          DIR=$(dirname "$(find work -maxdepth 3 -name project.yml | head -1)")
+          test -f "$DIR/scripts/build-ipa.sh"
+          echo "PROJECT_DIR=$GITHUB_WORKSPACE/$DIR" >> "$GITHUB_ENV"
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          app=""
+          for candidate in "/Applications/Xcode_${XCODE_VERSION}.app" /Applications/Xcode_"${XCODE_VERSION}"_*.app; do
+            if [[ -d "$candidate" ]]; then app="$candidate"; break; fi
+          done
+          if [[ -z "$app" ]]; then
+            app="$(xcode-select -p)"
+            app="${app%/Contents/Developer}"
+            echo "::warning::Xcode $XCODE_VERSION isn't on this runner; building with $app"
+            ls -d /Applications/Xcode*.app
+          fi
+          echo "DEVELOPER_DIR=$app/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          rustup target add aarch64-apple-ios
+          rustc --version
+
+      # The Rust part changes rarely, so it is kept between runs.
+      - name: Hash the Rust part
+        id: rusthash
+        run: |
+          cd "$PROJECT_DIR"
+          h=$(find rust-core build-rust.sh -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
+          echo "hash=$h" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Rust library
+        id: ffi-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PROJECT_DIR }}/FakeGeoFFI.xcframework
+          key: fakegeo-ffi-${{ steps.rusthash.outputs.hash }}
+
+      - name: Build unsigned IPA
+        env:
+          BUNDLE_ID: dev.fakegeo.app
+          MIN_IOS_SDK: "27.0"
+          BUILD_NUMBER: ${{ github.run_number }}
+          OUTPUT: ${{ github.workspace }}/FakeGeo.ipa
+        run: |
+          cd "$PROJECT_DIR"
+          bash scripts/build-ipa.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FakeGeo-ipa
+          path: FakeGeo.ipa
+
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" FakeGeo.ipa \
+            --target "$GITHUB_SHA" \
+            --title "FakeGeo build ${{ github.run_number }}" \
+            --notes "Unsigned IPA. Install it with the Import IPA / Install IPA button of your installer."
